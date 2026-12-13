@@ -138,7 +138,7 @@ class Repo:
         done = self.run(["git", "remote", "get-url", "origin"])
         if done.returncode != 0:
             return None
-        match = re.search(r"github\.com[:/]([^/]+)/([^/.]+)", done.stdout.strip())
+        match = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", done.stdout.strip())
         if not match:
             return None
         return f"{match.group(1)}/{match.group(2)}"
