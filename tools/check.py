@@ -46,7 +46,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 OK = "OK"
@@ -5177,6 +5177,42 @@ def dora_json(script: str, repo: Repo, window: tuple[str, str, str]) -> dict | N
     return value if isinstance(value, dict) else None
 
 
+# Скільки рядків таблиці по тижнях вимагати. Шість це стеля, а не поріг: семестр
+# курсу 2026 почався пізно, і репозиторіям на момент ЛР12 буває кілька днів. Тому
+# вимога дорівнює кількості тижнів від першого коміту main до кінця вікна, тими
+# самими тижнями з понеділка, якими їх рахує dora.py, але не більше шести.
+WEEKS_CAP = 6
+
+
+def history_weeks(repo: Repo, until_text: str | None) -> int | None:
+    """Скільки тижнів dora.py покаже по всій історії main до кінця вікна."""
+    ref = main_ref(repo) or "HEAD"
+    done = repo.run(["git", "log", ref, "--no-merges", "--format=%cI"])
+    lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 0 or not lines:
+        return None
+    try:
+        first = datetime.fromisoformat(lines[-1].replace("Z", "+00:00"))
+        if until_text:
+            text = until_text.strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+                text += "T00:00:00+00:00"
+            until = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        else:
+            until = datetime.now(first.tzinfo)
+    except ValueError:
+        return None
+    first = first.astimezone(until.tzinfo)
+    start = (first - timedelta(days=first.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    count, cursor = 0, start
+    while cursor < until:
+        count += 1
+        cursor += timedelta(days=7)
+    return max(count, 1)
+
+
 def metrics_window(repo: Repo) -> tuple[str, str, str] | None:
     text = repo.read(METRICS_DOC) or ""
     found = DORA_CALL.search(text)
@@ -5236,11 +5272,28 @@ def check_lr12_files(repo: Repo) -> list[Result]:
         out.append(Result("A", "A3", OK, "усі чотири метрики у зведенні є"))
 
     weeks = [line for line in metrics.splitlines() if WEEK_ROW.match(line.strip())]
-    if len(weeks) >= 6:
-        out.append(Result("A", "A4", OK, f"таблиця по тижнях: рядків {len(weeks)}"))
+    history = history_weeks(repo, window[1] if window else None)
+    need = min(WEEKS_CAP, history) if history else WEEKS_CAP
+    if weeks and len(weeks) >= need:
+        out.append(
+            Result(
+                "A",
+                "A4",
+                OK,
+                f"таблиця по тижнях: рядків {len(weeks)}, потрібно {need} "
+                f"(тижнів в історії main: {history or 'не порахувалось'})",
+            )
+        )
     else:
         out.append(
-            Result("A", "A4", FAIL, f"у таблиці по тижнях {len(weeks)} рядків, потрібно від 6")
+            Result(
+                "A",
+                "A4",
+                FAIL,
+                f"у таблиці по тижнях {len(weeks)} рядків, потрібно від {need}: стільки тижнів "
+                "займає історія main до кінця вікна (стеля шість). Вікно звіту має починатися "
+                "не пізніше першого коміту, тобто без --since або з датою першого коміту",
+            )
         )
 
     split = [line for line in metrics.splitlines() if SPLIT_ROW.match(line.strip())]
